@@ -9,10 +9,12 @@ Get from zero to building, deploying, launching VR, and **one-click reverting** 
 ## What's Included
 
 - **`CPVR_DevTool.ps1` + `CPVR_DevTool.vbs`** — Native Windows WPF dark-mode Dev Console (built on Windows PowerShell 5.1 + .NET Framework; nothing extra to install):
-  - **Live Status Bar:** Shows `KNOWN-GOOD` vs `TEST BUILD`, auto-watches `Cyberpunk2077.exe` (blocks Deploy/Revert while the game is open), and displays your current Git branch & commit.
-  - **One-Click Build & Deploy:** Supports `cargo xtask build --fast`, `--fast --plugin-only`, and `--config Release` with live streaming output and a **Cancel** button.
-  - **One-Click Snapshot & Revert:** Mirrors your working `cyberpunkvrport\` install, loose DLLs (`XINPUT9_1_0.dll`, `openvr_api.dll`, `nvngx_dlssnr.dll`), and `%LOCALAPPDATA%\CD Projekt Red\Cyberpunk 2077\UserSettings.json` with SHA256 verification, and archives each test run's `cyberpunkvrport.log` before reverting.
-  - **Isolated Test Settings Profile:** Automatically keeps your test-build `vrport.ini`, `vrik_calibration.ini`, and `UserSettings.json` separate from your daily-driver Known-Good settings—so you never have to re-tweak settings on every boot.
+  - **Live Status Bar:** Shows `KNOWN-GOOD` vs **`TEST: <branch> @ <commit>`**, auto-watches `Cyberpunk2077.exe` (blocks Deploy/Revert while the game is open), and displays your current Git branch, commit, and uncommitted-file count.
+  - **Active Mod / Branch Switcher:** Pick any local feature branch in the dropdown and click **Switch** (with automatic dirty-tree protection & optional auto-stash) or **+ New** to spin up a new mod branch off `main`.
+  - **Per-Branch Build Cache & Instant Swap:** Every build is cached under `BackupRoot\builds\<branch>\` with its commit SHA. Switching back to an already-built mod lets you click **Deploy Active Branch** to swap DLLs in ~1 second without recompiling—and prevents accidentally deploying a stale DLL from a different branch.
+  - **One-Click Build & Deploy:** Supports `cargo xtask build --fast`, `--fast --plugin-only`, and `--config Release` with live streaming output, `--no-fail-fast` Rust unit tests, and a **Cancel** button.
+  - **Per-Branch Isolated Test Settings:** Each branch gets its own `test-settings\branches\<branch>\` profile (seeded from Known-Good on first deploy) for `vrport.ini`, `vrik_calibration.ini`, and `UserSettings.json`, completely isolated from your daily-driver Known-Good settings and from your other mods.
+  - **One-Click Snapshot & Revert:** Mirrors your working `cyberpunkvrport\` install, loose DLLs (`XINPUT9_1_0.dll`, `openvr_api.dll`, `nvngx_dlssnr.dll`), and `%LOCALAPPDATA%\CD Projekt Red\Cyberpunk 2077\UserSettings.json` with SHA256 verification, saves the outgoing branch's settings, and archives each test run's log as `test-logs\<branch>-<timestamp>.log` before reverting.
   - **One-Click VR Launch:** Optionally starts **PlayStation VR2 App** (auto-detected if installed) -> **SteamVR** -> **Cyberpunk 2077 (`--launcher-skip`)**. Works with PSVR2, Quest/Virtual Desktop, Pico, and Index.
 - **`PASSOFF.md`** — Full contributor guide covering fork/PR hygiene, codebase architecture (`rust/crates/*`), build gotchas, benchmarking discipline, and active v0.3.1.5 upstream issues/PRs.
 

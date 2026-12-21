@@ -1,13 +1,14 @@
 #Requires -Version 5.1
 <#
-  CPVR Dev Console - Native WPF GUI for building, snapshotting, deploying, launching,
-  and one-click reverting Cyberpunk 2077 VR mod builds (v0.3.1.5+ Rust layout).
+  CPVR Dev Console - Native WPF GUI for building, switching branches/mods, snapshotting,
+  deploying, launching VR, and one-click reverting Cyberpunk 2077 VR mod builds (v0.3.1.5+ Rust layout).
 #>
 
 Add-Type -AssemblyName PresentationFramework
 Add-Type -AssemblyName PresentationCore
 Add-Type -AssemblyName WindowsBase
 Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName Microsoft.VisualBasic
 
 # Tiny .NET helper for windowless, deadlock-free, live-streaming stdout+stderr process execution
 Add-Type -TypeDefinition @"
@@ -72,12 +73,17 @@ function Save-Config {
     $Config | ConvertTo-Json | Set-Content -LiteralPath $SettingsPath -Encoding UTF8
 }
 
+function Get-SafeBranchName([string]$Branch) {
+    if ([string]::IsNullOrWhiteSpace($Branch)) { return 'detached' }
+    return ($Branch.Trim() -replace '[^a-zA-Z0-9._-]', '__')
+}
+
 # --- XAML Dark Cyberpunk UI (100% pure ASCII + XML entities for PS 5.1 encoding safety) ---
 [xml]$Xaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="CPVR Dev Console - Cyberpunk 2077 VR Mod"
-        Height="770" Width="960" MinHeight="640" MinWidth="820"
+        Height="800" Width="980" MinHeight="660" MinWidth="840"
         WindowStartupLocation="CenterScreen"
         Background="#0F1117" Foreground="#E6EDF3" FontFamily="Segoe UI">
     <Window.Resources>
@@ -202,10 +208,22 @@ function Save-Config {
                 <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
 
-            <!-- Left Card: Build & Git -->
+            <!-- Left Card: Active Mod / Branch & Build -->
             <Border Grid.Column="0" Background="#161B22" BorderBrush="#30363D" BorderThickness="1" CornerRadius="8" Padding="12">
                 <StackPanel>
-                    <TextBlock Text="BUILD &amp; REPO" FontSize="11.5" FontWeight="Bold" Foreground="#00F0FF" Margin="0,0,0,8"/>
+                    <TextBlock Text="ACTIVE MOD / BRANCH &amp; BUILD" FontSize="11.5" FontWeight="Bold" Foreground="#00F0FF" Margin="0,0,0,8"/>
+                    <Grid Margin="0,0,0,4">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <ComboBox Grid.Column="0" x:Name="CmbBranch" Margin="0,0,6,0"/>
+                        <Button   Grid.Column="1" x:Name="BtnSwitchBranch" Content="Switch" Padding="10,5" FontSize="12" Margin="0,0,6,0"/>
+                        <Button   Grid.Column="2" x:Name="BtnNewBranch" Content="+ New" Padding="10,5" FontSize="12"/>
+                    </Grid>
+                    <TextBlock x:Name="TxtBranchCache" Text="Cached build: checking..." FontSize="11.5" Foreground="#8B949E" Margin="2,0,0,10"/>
+
                     <ComboBox x:Name="CmbBuildMode" Margin="0,0,0,10">
                         <ComboBoxItem Content="Fast Build (cargo xtask build --fast)"/>
                         <ComboBoxItem Content="Fast Plugin-Only (--fast --plugin-only)"/>
@@ -228,7 +246,7 @@ function Save-Config {
                     <TextBlock Text="SAFETY &amp; DEPLOYMENT" FontSize="11.5" FontWeight="Bold" Foreground="#FCEE0A" Margin="0,0,0,8"/>
                     <UniformGrid Columns="2" Margin="0,0,0,8">
                         <Button x:Name="BtnSnapshot" Content="Snapshot Known-Good" Margin="0,0,4,0"/>
-                        <Button x:Name="BtnDeploy" Content="Deploy Test Build" Margin="4,0,0,0" Background="#1F6FEB" BorderBrush="#388BFD"/>
+                        <Button x:Name="BtnDeploy" Content="Deploy Active Branch" Margin="4,0,0,0" Background="#1F6FEB" BorderBrush="#388BFD"/>
                     </UniformGrid>
                     <Button x:Name="BtnLaunchTest" Content="Launch VR Test"
                             Background="#6E40C9" BorderBrush="#8957E5" Foreground="#FFFFFF"
@@ -240,7 +258,7 @@ function Save-Config {
                     <Button x:Name="BtnRevert" Content="&#x21A9; ONE-CLICK REVERT TO KNOWN-GOOD"
                             Background="#B62324" BorderBrush="#F85149" Foreground="#FFFFFF"
                             FontWeight="Bold" Padding="12,8" Margin="0,0,0,8"/>
-                    <CheckBox x:Name="ChkKeepSettings" Content="Isolate Test Settings Profile (auto-swap Test vs Known-Good)"
+                    <CheckBox x:Name="ChkKeepSettings" Content="Per-branch Test Settings Profile (isolated from Known-Good)"
                               Foreground="#C9D1D9" FontSize="12"/>
                 </StackPanel>
             </Border>
@@ -288,6 +306,7 @@ $Controls = @{}
 foreach ($name in @(
     'TxtGitInfo','BadgeInstall','TxtInstallState','BadgeGame','TxtGameState','BtnRefresh',
     'TxtGameRoot','BtnBrowseGame','TxtRepoRoot','BtnBrowseRepo','TxtBackupRoot','BtnBrowseBackup',
+    'CmbBranch','BtnSwitchBranch','BtnNewBranch','TxtBranchCache',
     'CmbBuildMode','BtnBuild','BtnBuildDeploy','BtnFetch','BtnTests',
     'BtnSnapshot','BtnDeploy','BtnLaunchTest','ChkLaunchPsvr2','ChkLaunchSteamVr','BtnRevert','ChkKeepSettings',
     'BtnCancel','BtnClearLog','TxtLog','TxtFooter','BtnOpenLog','BtnOpenGame','BtnOpenBackups'
@@ -335,6 +354,52 @@ function Get-FileSha([string]$Path) {
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
+function Update-BranchCacheHint {
+    $backupRoot = $Controls['TxtBackupRoot'].Text.Trim()
+    $repoRoot   = $Controls['TxtRepoRoot'].Text.Trim()
+    $selBranch  = [string]$Controls['CmbBranch'].SelectedItem
+    if ([string]::IsNullOrWhiteSpace($selBranch)) {
+        $Controls['TxtBranchCache'].Text = 'Cached build: none selected'
+        return
+    }
+    $safe = Get-SafeBranchName $selBranch
+    $metaPath = Join-Path $backupRoot "builds\$safe\build.json"
+    if (Test-Path -LiteralPath $metaPath -PathType Leaf) {
+        try {
+            $bm = Get-Content -LiteralPath $metaPath -Raw | ConvertFrom-Json
+            $branchHead = (& git -C $repoRoot rev-parse --short $selBranch 2>$null)
+            $fresh = if ($branchHead -and $bm.Commit -eq $branchHead) { 'up to date' } else { "built @ $($bm.Commit), branch @ $branchHead" }
+            $Controls['TxtBranchCache'].Text = "Cached build: $($bm.Profile) ($fresh)"
+        } catch {
+            $Controls['TxtBranchCache'].Text = 'Cached build: unreadable metadata'
+        }
+    } else {
+        $Controls['TxtBranchCache'].Text = 'Cached build: none yet (run Build or Build + Deploy)'
+    }
+}
+
+function Refresh-Branches([string]$CurrentBranch) {
+    $repoRoot = $Controls['TxtRepoRoot'].Text.Trim()
+    $prevSel = [string]$Controls['CmbBranch'].SelectedItem
+    $Controls['CmbBranch'].Items.Clear()
+    if (!(Test-Path -LiteralPath (Join-Path $repoRoot '.git'))) {
+        $Controls['TxtBranchCache'].Text = 'Cached build: repo not found'
+        return
+    }
+    try {
+        $branches = @(& git -C $repoRoot for-each-ref --format="%(refname:short)" refs/heads/ 2>$null | Where-Object { $_ -and $_.Trim() -ne '' })
+        foreach ($b in $branches) { [void]$Controls['CmbBranch'].Items.Add($b.Trim()) }
+        if ($CurrentBranch -and $Controls['CmbBranch'].Items.Contains($CurrentBranch)) {
+            $Controls['CmbBranch'].SelectedItem = $CurrentBranch
+        } elseif ($prevSel -and $Controls['CmbBranch'].Items.Contains($prevSel)) {
+            $Controls['CmbBranch'].SelectedItem = $prevSel
+        } elseif ($Controls['CmbBranch'].Items.Count -gt 0) {
+            $Controls['CmbBranch'].SelectedIndex = 0
+        }
+    } catch { }
+    Update-BranchCacheHint
+}
+
 function Update-Status {
     $gameRoot   = $Controls['TxtGameRoot'].Text.Trim()
     $repoRoot   = $Controls['TxtRepoRoot'].Text.Trim()
@@ -351,9 +416,10 @@ function Update-Status {
         $Controls['BadgeGame'].Background = $bc.ConvertFrom('#1B4332')
     }
 
-    # 2. Install state check
-    $liveDll   = Join-Path $gameRoot 'cyberpunkvrport\cyberpunkvrport.dll'
-    $goldMeta  = Join-Path $backupRoot 'known-good\snapshot.json'
+    # 2. Install state check (with deployed branch/commit identity)
+    $liveDll      = Join-Path $gameRoot 'cyberpunkvrport\cyberpunkvrport.dll'
+    $goldMeta     = Join-Path $backupRoot 'known-good\snapshot.json'
+    $deployedMeta = Join-Path $backupRoot 'deployed.json'
     if (!(Test-Path -LiteralPath $goldMeta)) {
         $Controls['TxtInstallState'].Text = 'NO SNAPSHOT YET'
         $Controls['BadgeInstall'].Background = $bc.ConvertFrom('#6E4B1F')
@@ -365,7 +431,17 @@ function Update-Status {
                 $Controls['TxtInstallState'].Text = 'KNOWN-GOOD'
                 $Controls['BadgeInstall'].Background = $bc.ConvertFrom('#1B4332')
             } else {
-                $Controls['TxtInstallState'].Text = 'TEST BUILD'
+                $label = 'TEST BUILD'
+                if (Test-Path -LiteralPath $deployedMeta -PathType Leaf) {
+                    try {
+                        $dm = Get-Content -LiteralPath $deployedMeta -Raw | ConvertFrom-Json
+                        if ($dm.PluginSha -eq $liveSha -and $dm.Branch) {
+                            $shortBr = if ($dm.Branch.Length -gt 24) { $dm.Branch.Substring(0, 21) + '...' } else { $dm.Branch }
+                            $label = "TEST: $shortBr @ $($dm.Commit)"
+                        }
+                    } catch { }
+                }
+                $Controls['TxtInstallState'].Text = $label
                 $Controls['BadgeInstall'].Background = $bc.ConvertFrom('#1F4E79')
             }
         } catch {
@@ -374,22 +450,26 @@ function Update-Status {
         }
     }
 
-    # 3. Git info
+    # 3. Git info & branch dropdown
+    $curBranch = $null
     if (Test-Path -LiteralPath (Join-Path $repoRoot '.git')) {
         try {
-            $branch = (& git -C $repoRoot rev-parse --abbrev-ref HEAD 2>$null)
-            $commit = (& git -C $repoRoot rev-parse --short HEAD 2>$null)
-            $Controls['TxtGitInfo'].Text = "Git: $branch @ $commit  |  Repo: $repoRoot"
+            $curBranch = (& git -C $repoRoot rev-parse --abbrev-ref HEAD 2>$null)
+            $commit    = (& git -C $repoRoot rev-parse --short HEAD 2>$null)
+            $dirtyCnt  = @(& git -C $repoRoot status --porcelain 2>$null | Where-Object { $_ -ne '' }).Count
+            $dirtyTag  = if ($dirtyCnt -gt 0) { "  [$dirtyCnt uncommitted]" } else { '' }
+            $Controls['TxtGitInfo'].Text = "Git: $curBranch @ $commit$dirtyTag  |  Repo: $repoRoot"
         } catch {
             $Controls['TxtGitInfo'].Text = "Git: unable to read repo"
         }
     } else {
         $Controls['TxtGitInfo'].Text = "Git: repo not found at $repoRoot"
     }
+    Refresh-Branches $curBranch
 
     # Enable/disable buttons
     $busy = $State.Busy
-    foreach ($b in @('BtnBuild','BtnBuildDeploy','BtnFetch','BtnTests','BtnSnapshot','BtnDeploy','BtnLaunchTest','BtnRevert')) {
+    foreach ($b in @('BtnSwitchBranch','BtnNewBranch','BtnBuild','BtnBuildDeploy','BtnFetch','BtnTests','BtnSnapshot','BtnDeploy','BtnLaunchTest','BtnRevert')) {
         $Controls[$b].IsEnabled = !$busy
     }
     if ($running -and !$busy) {
@@ -400,12 +480,15 @@ function Update-Status {
     $Controls['BtnCancel'].IsEnabled = $busy
 }
 
-function Start-BgTask([string]$Name, [scriptblock]$Work) {
+function Start-BgTask([string]$Name, [scriptblock]$Work, [hashtable]$ExtraArgs = $null) {
     if ($State.Busy) { return }
     try {
         Sync-ConfigFromUI
         $cfgCopy = @{}
         foreach ($k in $Config.Keys) { $cfgCopy[$k] = $Config[$k] }
+        if ($ExtraArgs) {
+            foreach ($k in $ExtraArgs.Keys) { $cfgCopy[$k] = $ExtraArgs[$k] }
+        }
 
         $State.Busy = $true
         $State.TaskName = $Name
@@ -482,16 +565,48 @@ $Timer.Start()
 # --- Shared Background Work Blocks ---
 $DoBuild = {
     param($cfg, $q, $st)
-    $rustDir = Join-Path $cfg['RepoRoot'] 'rust'
+    $repoRoot   = $cfg['RepoRoot']
+    $backupRoot = $cfg['BackupRoot']
+    $buildDir   = $cfg['BuildDir']
+    $rustDir    = Join-Path $repoRoot 'rust'
+
+    $branch = (& git -C $repoRoot rev-parse --abbrev-ref HEAD 2>$null)
+    $commit = (& git -C $repoRoot rev-parse --short HEAD 2>$null)
+    $safeBr = if ([string]::IsNullOrWhiteSpace($branch)) { 'detached' } else { ($branch.Trim() -replace '[^a-zA-Z0-9._-]', '__') }
+
+    $profileLabel = switch ([int]$cfg['BuildModeIdx']) {
+        0 { 'fast' }
+        1 { 'fast-plugin-only' }
+        default { 'release' }
+    }
     $buildArgs = switch ([int]$cfg['BuildModeIdx']) {
         0 { 'xtask build --fast' }
         1 { 'xtask build --fast --plugin-only' }
         default { 'xtask build --config Release' }
     }
-    $q.Enqueue("[build] cargo $buildArgs")
+    $q.Enqueue("[build] branch=$branch @ $commit | cargo $buildArgs")
     $code = [CpvrProcessRunner]::Run('cargo', $buildArgs, $rustDir, $q, $st)
     if ($code -ne 0) { throw "Build failed with exit code $code" }
-    $q.Enqueue("[OK] Build succeeded!")
+
+    # Cache built binaries per branch so switching back to this mod allows instant re-deploy
+    $releaseOut = Join-Path $repoRoot "$buildDir\bin\red4ext\plugins\cyberpunkvrport\Release"
+    $cacheDir   = Join-Path $backupRoot "builds\$safeBr"
+    New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
+    foreach ($f in @('cyberpunkvrport.dll', 'XINPUT9_1_0.dll', 'nvngx.dll_dlssnr.dll')) {
+        $src = Join-Path $releaseOut $f
+        if (Test-Path -LiteralPath $src -PathType Leaf) {
+            Copy-Item -LiteralPath $src -Destination (Join-Path $cacheDir $f) -Force
+        }
+    }
+    $dllSha = (Get-FileHash -LiteralPath (Join-Path $cacheDir 'cyberpunkvrport.dll') -Algorithm SHA256).Hash.ToLower()
+    @{
+        Branch    = $branch
+        Commit    = $commit
+        Profile   = $profileLabel
+        PluginSha = $dllSha
+        BuiltAt   = (Get-Date).ToString('o')
+    } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $cacheDir 'build.json') -Encoding UTF8
+    $q.Enqueue("[OK] Build succeeded & cached for '$branch' @ $commit (SHA: $($dllSha.Substring(0,12)))")
 }
 
 $DoDeploy = {
@@ -502,7 +617,7 @@ $DoDeploy = {
     $buildDir     = $cfg['BuildDir']
     $isolate      = [bool]$cfg['KeepSettings']
     $goldenDir    = Join-Path $backupRoot 'known-good'
-    $testProfDir  = Join-Path $backupRoot 'test-settings'
+    $deployedMeta = Join-Path $backupRoot 'deployed.json'
     $gameUserJson = Join-Path $env:LOCALAPPDATA 'CD Projekt Red\Cyberpunk 2077\UserSettings.json'
 
     if (Get-Process Cyberpunk2077 -ErrorAction SilentlyContinue) { throw 'Close Cyberpunk2077.exe first!' }
@@ -511,58 +626,123 @@ $DoDeploy = {
         throw 'No known-good snapshot found! Click "Snapshot Known-Good" first.'
     }
 
-    $meta = Get-Content -LiteralPath $goldMetaPath -Raw | ConvertFrom-Json
-    $liveDll = Join-Path $gameRoot 'cyberpunkvrport\cyberpunkvrport.dll'
-    $wasKnownGood = (Test-Path -LiteralPath $liveDll) -and ((Get-FileHash -LiteralPath $liveDll -Algorithm SHA256).Hash.ToLower() -eq $meta.PluginSha)
+    $branch = (& git -C $repoRoot rev-parse --abbrev-ref HEAD 2>$null)
+    $commit = (& git -C $repoRoot rev-parse --short HEAD 2>$null)
+    $safeBr = if ([string]::IsNullOrWhiteSpace($branch)) { 'detached' } else { ($branch.Trim() -replace '[^a-zA-Z0-9._-]', '__') }
 
-    $releaseOut = Join-Path $repoRoot "$buildDir\bin\red4ext\plugins\cyberpunkvrport\Release"
+    # Prefer this branch's cached build so we never accidentally deploy another branch's stale build\ DLL
+    $cacheDir  = Join-Path $backupRoot "builds\$safeBr"
+    $cacheMeta = Join-Path $cacheDir 'build.json'
+    $sourceDir = $null
+    $deployCommit = $commit
+    if (Test-Path -LiteralPath $cacheMeta -PathType Leaf) {
+        $bm = Get-Content -LiteralPath $cacheMeta -Raw | ConvertFrom-Json
+        $sourceDir = $cacheDir
+        $deployCommit = $bm.Commit
+        if ($bm.Commit -ne $commit) {
+            $q.Enqueue("[!] Note: cached build for '$branch' is @ $($bm.Commit), repo HEAD is @ $commit (run Build + Deploy for latest code).")
+        } else {
+            $q.Enqueue("[i] Using cached build for '$branch' @ $commit ($($bm.Profile)).")
+        }
+    } else {
+        # Fallback to build\ only if no cached builds exist yet at all (first-time user upgrading from v1)
+        $anyCache = Test-Path -LiteralPath (Join-Path $backupRoot 'builds')
+        $fallback = Join-Path $repoRoot "$buildDir\bin\red4ext\plugins\cyberpunkvrport\Release"
+        if (!$anyCache -and (Test-Path -LiteralPath (Join-Path $fallback 'cyberpunkvrport.dll') -PathType Leaf)) {
+            $sourceDir = $fallback
+            $q.Enqueue("[i] Using initial build output from $fallback.")
+        } else {
+            throw "No cached build found for branch '$branch'. Click 'Build + Deploy' to compile this mod first."
+        }
+    }
+
+    # If switching directly from another deployed test branch, save the outgoing branch's settings first
+    $prevBranch = $null
+    if (Test-Path -LiteralPath $deployedMeta -PathType Leaf) {
+        try {
+            $prev = Get-Content -LiteralPath $deployedMeta -Raw | ConvertFrom-Json
+            $prevBranch = $prev.Branch
+        } catch { }
+    }
+    if ($isolate -and $prevBranch -and $prevBranch -ne $branch) {
+        $prevSafe   = ($prevBranch.Trim() -replace '[^a-zA-Z0-9._-]', '__')
+        $prevProf   = Join-Path $backupRoot "test-settings\branches\$prevSafe"
+        $prevCfgDir = Join-Path $prevProf 'config'
+        New-Item -ItemType Directory -Path $prevCfgDir -Force | Out-Null
+        $cfgSrcDir  = Join-Path $gameRoot 'cyberpunkvrport\config'
+        if (Test-Path -LiteralPath $cfgSrcDir) {
+            Get-ChildItem -LiteralPath $cfgSrcDir -File | Where-Object { $_.Name -notlike 'UserSettings*.json' -and $_.Name -ne 'archive.yaml' } | ForEach-Object {
+                Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $prevCfgDir $_.Name) -Force
+            }
+        }
+        if (Test-Path -LiteralPath $gameUserJson -PathType Leaf) {
+            Copy-Item -LiteralPath $gameUserJson -Destination (Join-Path $prevProf 'UserSettings.json') -Force
+        }
+        $q.Enqueue("[i] Saved outgoing branch '$prevBranch' settings before switching.")
+    }
+
+    # Copy binaries with SHA256 verification
     $pairs = @(
-        @{ Src = Join-Path $releaseOut 'cyberpunkvrport.dll';  Dst = Join-Path $gameRoot 'cyberpunkvrport\cyberpunkvrport.dll' },
-        @{ Src = Join-Path $releaseOut 'XINPUT9_1_0.dll';      Dst = Join-Path $gameRoot 'bin\x64\XINPUT9_1_0.dll' },
-        @{ Src = Join-Path $releaseOut 'nvngx.dll_dlssnr.dll'; Dst = Join-Path $gameRoot 'cyberpunkvrport\nvngx.dll_dlssnr.dll' }
+        @{ Src = Join-Path $sourceDir 'cyberpunkvrport.dll';  Dst = Join-Path $gameRoot 'cyberpunkvrport\cyberpunkvrport.dll' },
+        @{ Src = Join-Path $sourceDir 'XINPUT9_1_0.dll';      Dst = Join-Path $gameRoot 'bin\x64\XINPUT9_1_0.dll' },
+        @{ Src = Join-Path $sourceDir 'nvngx.dll_dlssnr.dll'; Dst = Join-Path $gameRoot 'cyberpunkvrport\nvngx.dll_dlssnr.dll' }
     )
+    $deployedSha = ''
     foreach ($p in $pairs) {
         if (Test-Path -LiteralPath $p.Src -PathType Leaf) {
             Copy-Item -LiteralPath $p.Src -Destination $p.Dst -Force
             $s1 = (Get-FileHash -LiteralPath $p.Src -Algorithm SHA256).Hash
             $s2 = (Get-FileHash -LiteralPath $p.Dst -Algorithm SHA256).Hash
             if ($s1 -ne $s2) { throw "SHA256 mismatch on $($p.Dst)" }
+            if ($p.Src.EndsWith('cyberpunkvrport.dll')) { $deployedSha = $s2.ToLower() }
             $q.Enqueue("[+] Deployed $(Split-Path -Leaf $p.Dst) (SHA: $($s2.Substring(0,12).ToLower()))")
-        } else {
-            $q.Enqueue("[!] Skipped missing output: $($p.Src)")
         }
     }
 
+    # Record exactly which mod/branch is now live in the game folder
+    @{
+        Branch     = $branch
+        Commit     = $deployCommit
+        PluginSha  = $deployedSha
+        DeployedAt = (Get-Date).ToString('o')
+    } | ConvertTo-Json | Set-Content -LiteralPath $deployedMeta -Encoding UTF8
+
+    # Per-branch Test Settings Profile (isolated from Known-Good and from other branches)
     if ($isolate) {
         $cfgSrcDir  = Join-Path $gameRoot 'cyberpunkvrport\config'
-        $testCfgDir = Join-Path $testProfDir 'config'
-        $testJson   = Join-Path $testProfDir 'UserSettings.json'
-        if (!(Test-Path -LiteralPath $testProfDir)) {
-            New-Item -ItemType Directory -Path $testCfgDir -Force | Out-Null
-            if (Test-Path -LiteralPath $cfgSrcDir) {
-                Get-ChildItem -LiteralPath $cfgSrcDir -File | Where-Object { $_.Name -notlike 'UserSettings*.json' -and $_.Name -ne 'archive.yaml' } | ForEach-Object {
-                    Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $testCfgDir $_.Name) -Force
+        $brProfDir  = Join-Path $backupRoot "test-settings\branches\$safeBr"
+        $brCfgDir   = Join-Path $brProfDir 'config'
+        $brJson     = Join-Path $brProfDir 'UserSettings.json'
+        if (!(Test-Path -LiteralPath $brProfDir)) {
+            # Seed new branch profile from Known-Good golden settings
+            New-Item -ItemType Directory -Path $brCfgDir -Force | Out-Null
+            $goldCfgDir = Join-Path $goldenDir 'cyberpunkvrport\config'
+            if (Test-Path -LiteralPath $goldCfgDir) {
+                Get-ChildItem -LiteralPath $goldCfgDir -File | Where-Object { $_.Name -notlike 'UserSettings*.json' -and $_.Name -ne 'archive.yaml' } | ForEach-Object {
+                    Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $brCfgDir $_.Name) -Force
                 }
             }
-            if (Test-Path -LiteralPath $gameUserJson -PathType Leaf) {
-                Copy-Item -LiteralPath $gameUserJson -Destination $testJson -Force
+            $goldJson = Join-Path $goldenDir 'game-settings\UserSettings.json'
+            if (Test-Path -LiteralPath $goldJson -PathType Leaf) {
+                Copy-Item -LiteralPath $goldJson -Destination $brJson -Force
             }
-            $q.Enqueue("[i] Seeded separate Test Settings Profile at $testProfDir (copied from Known-Good).")
-        } elseif ($wasKnownGood) {
-            if (Test-Path -LiteralPath $testCfgDir) {
-                Get-ChildItem -LiteralPath $testCfgDir -File | ForEach-Object {
+            $q.Enqueue("[i] Seeded isolated settings profile for '$branch' from Known-Good.")
+        }
+        if ($prevBranch -ne $branch) {
+            if (Test-Path -LiteralPath $brCfgDir) {
+                Get-ChildItem -LiteralPath $brCfgDir -File | ForEach-Object {
                     Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $cfgSrcDir $_.Name) -Force
                 }
             }
-            if (Test-Path -LiteralPath $testJson -PathType Leaf) {
-                Copy-Item -LiteralPath $testJson -Destination $gameUserJson -Force
+            if (Test-Path -LiteralPath $brJson -PathType Leaf) {
+                Copy-Item -LiteralPath $brJson -Destination $gameUserJson -Force
             }
-            $q.Enqueue("[i] Loaded separate Test Settings Profile from $testProfDir.")
+            $q.Enqueue("[i] Loaded isolated settings profile for '$branch'.")
         } else {
-            $q.Enqueue('[i] Already on Test Build -- kept active Test Settings in place.')
+            $q.Enqueue("[i] Re-deployed '$branch' -- kept active settings in place.")
         }
     }
-    $q.Enqueue('[OK] Test build deployed.')
+    $q.Enqueue("[OK] Deployed '$branch' @ $deployCommit.")
 }
 
 # --- Button Handlers ---
@@ -581,6 +761,7 @@ $Controls['BtnBrowseRepo'].Add_Click({ Pick-Folder $Controls['TxtRepoRoot'] })
 $Controls['BtnBrowseBackup'].Add_Click({ Pick-Folder $Controls['TxtBackupRoot'] })
 $Controls['BtnRefresh'].Add_Click({ Sync-ConfigFromUI; Update-Status })
 $Controls['BtnClearLog'].Add_Click({ $Controls['TxtLog'].Clear() })
+$Controls['CmbBranch'].Add_SelectionChanged({ Update-BranchCacheHint })
 
 $Controls['BtnCancel'].Add_Click({
     if ($State.ActivePid) {
@@ -591,46 +772,163 @@ $Controls['BtnCancel'].Add_Click({
     }
 })
 
+$Controls['BtnSwitchBranch'].Add_Click({
+    $target = [string]$Controls['CmbBranch'].SelectedItem
+    if ([string]::IsNullOrWhiteSpace($target)) { return }
+    $repoRoot = $Controls['TxtRepoRoot'].Text.Trim()
+    $cur = (& git -C $repoRoot rev-parse --abbrev-ref HEAD 2>$null)
+    if ($cur -eq $target) {
+        Append-Log "[i] Already on branch '$target'."
+        return
+    }
+    $dirty = @(& git -C $repoRoot status --porcelain 2>$null | Where-Object { $_ -ne '' })
+    $autoStash = $false
+    if ($dirty.Count -gt 0) {
+        $ans = [System.Windows.MessageBox]::Show(
+            "You have $($dirty.Count) uncommitted change(s) on '$cur'.`r`n`r`nClick YES to auto-stash them before switching to '$target', or NO to cancel.",
+            'Uncommitted Changes',
+            [System.Windows.MessageBoxButton]::YesNo,
+            [System.Windows.MessageBoxImage]::Warning
+        )
+        if ($ans -ne [System.Windows.MessageBoxResult]::Yes) {
+            Append-Log "[!] Branch switch cancelled (uncommitted changes on '$cur')."
+            return
+        }
+        $autoStash = $true
+    }
+    Start-BgTask "Switch Branch -> $target" {
+        param($cfg, $q, $st)
+        $repo = $cfg['RepoRoot']
+        $tgt  = $cfg['TargetBranch']
+        if ($cfg['AutoStash']) {
+            $cur = (& git -C $repo rev-parse --abbrev-ref HEAD 2>$null)
+            $msg = "CPVR-auto: $cur $(Get-Date -Format 'yyyyMMdd-HHmmss')"
+            $q.Enqueue("[git] Stashing uncommitted changes ($msg)...")
+            $sc = [CpvrProcessRunner]::Run('git', "stash push -u -m `"$msg`"", $repo, $q, $st)
+            if ($sc -ne 0) { throw "git stash failed ($sc)" }
+        }
+        $q.Enqueue("[git] Checking out '$tgt'...")
+        $cc = [CpvrProcessRunner]::Run('git', "checkout `"$tgt`"", $repo, $q, $st)
+        if ($cc -ne 0) { throw "git checkout failed ($cc)" }
+        $q.Enqueue("[OK] Switched to branch '$tgt'.")
+    } @{ TargetBranch = $target; AutoStash = $autoStash }
+})
+
+$Controls['BtnNewBranch'].Add_Click({
+    $repoRoot = $Controls['TxtRepoRoot'].Text.Trim()
+    $dirty = @(& git -C $repoRoot status --porcelain 2>$null | Where-Object { $_ -ne '' })
+    if ($dirty.Count -gt 0) {
+        [System.Windows.MessageBox]::Show(
+            "Commit or stash your $($dirty.Count) uncommitted change(s) before creating a new branch.",
+            'Working Tree Dirty',
+            [System.Windows.MessageBoxButton]::OK,
+            [System.Windows.MessageBoxImage]::Warning
+        ) | Out-Null
+        return
+    }
+    $name = [Microsoft.VisualBasic.Interaction]::InputBox(
+        'Enter new feature/fix branch name (created off main):',
+        'New Mod Branch',
+        'feat/'
+    ).Trim()
+    if ([string]::IsNullOrWhiteSpace($name) -or $name -eq 'feat/') { return }
+    Start-BgTask "Create Branch $name" {
+        param($cfg, $q, $st)
+        $repo = $cfg['RepoRoot']
+        $br   = $cfg['NewBranch']
+        $q.Enqueue("[git] Creating '$br' from main...")
+        $cc = [CpvrProcessRunner]::Run('git', "checkout -b `"$br`" main", $repo, $q, $st)
+        if ($cc -ne 0) { throw "git checkout -b failed ($cc)" }
+        $q.Enqueue("[OK] Created and switched to '$br'.")
+    } @{ NewBranch = $name }
+})
+
 $Controls['BtnBuild'].Add_Click({ Start-BgTask 'Build' $DoBuild })
-$Controls['BtnDeploy'].Add_Click({ Start-BgTask 'Deploy Test Build' $DoDeploy })
+$Controls['BtnDeploy'].Add_Click({ Start-BgTask 'Deploy Active Branch' $DoDeploy })
 
 $Controls['BtnBuildDeploy'].Add_Click({
     Start-BgTask 'Build + Deploy' {
         param($cfg, $q, $st)
-        $rustDir = Join-Path $cfg['RepoRoot'] 'rust'
+        # 1. Build & cache
+        $repoRoot   = $cfg['RepoRoot']
+        $backupRoot = $cfg['BackupRoot']
+        $buildDir   = $cfg['BuildDir']
+        $rustDir    = Join-Path $repoRoot 'rust'
+
+        $branch = (& git -C $repoRoot rev-parse --abbrev-ref HEAD 2>$null)
+        $commit = (& git -C $repoRoot rev-parse --short HEAD 2>$null)
+        $safeBr = if ([string]::IsNullOrWhiteSpace($branch)) { 'detached' } else { ($branch.Trim() -replace '[^a-zA-Z0-9._-]', '__') }
+
+        $profileLabel = switch ([int]$cfg['BuildModeIdx']) {
+            0 { 'fast' }
+            1 { 'fast-plugin-only' }
+            default { 'release' }
+        }
         $buildArgs = switch ([int]$cfg['BuildModeIdx']) {
             0 { 'xtask build --fast' }
             1 { 'xtask build --fast --plugin-only' }
             default { 'xtask build --config Release' }
         }
-        $q.Enqueue("[build] cargo $buildArgs")
+        $q.Enqueue("[build] branch=$branch @ $commit | cargo $buildArgs")
         $code = [CpvrProcessRunner]::Run('cargo', $buildArgs, $rustDir, $q, $st)
         if ($code -ne 0) { throw "Build failed with exit code $code" }
-        $q.Enqueue("[OK] Build succeeded! Deploying...")
 
+        $releaseOut = Join-Path $repoRoot "$buildDir\bin\red4ext\plugins\cyberpunkvrport\Release"
+        $cacheDir   = Join-Path $backupRoot "builds\$safeBr"
+        New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
+        foreach ($f in @('cyberpunkvrport.dll', 'XINPUT9_1_0.dll', 'nvngx.dll_dlssnr.dll')) {
+            $src = Join-Path $releaseOut $f
+            if (Test-Path -LiteralPath $src -PathType Leaf) {
+                Copy-Item -LiteralPath $src -Destination (Join-Path $cacheDir $f) -Force
+            }
+        }
+        $dllSha = (Get-FileHash -LiteralPath (Join-Path $cacheDir 'cyberpunkvrport.dll') -Algorithm SHA256).Hash.ToLower()
+        @{
+            Branch    = $branch
+            Commit    = $commit
+            Profile   = $profileLabel
+            PluginSha = $dllSha
+            BuiltAt   = (Get-Date).ToString('o')
+        } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $cacheDir 'build.json') -Encoding UTF8
+        $q.Enqueue("[OK] Build succeeded & cached. Deploying '$branch'...")
+
+        # 2. Deploy
         $gameRoot     = $cfg['GameRoot']
-        $repoRoot     = $cfg['RepoRoot']
-        $backupRoot   = $cfg['BackupRoot']
-        $buildDir     = $cfg['BuildDir']
         $isolate      = [bool]$cfg['KeepSettings']
         $goldenDir    = Join-Path $backupRoot 'known-good'
-        $testProfDir  = Join-Path $backupRoot 'test-settings'
+        $deployedMeta = Join-Path $backupRoot 'deployed.json'
         $gameUserJson = Join-Path $env:LOCALAPPDATA 'CD Projekt Red\Cyberpunk 2077\UserSettings.json'
 
         if (Get-Process Cyberpunk2077 -ErrorAction SilentlyContinue) { throw 'Close Cyberpunk2077.exe first!' }
-        $goldMetaPath = Join-Path $goldenDir 'snapshot.json'
-        if (!(Test-Path -LiteralPath $goldMetaPath)) {
+        if (!(Test-Path -LiteralPath (Join-Path $goldenDir 'snapshot.json'))) {
             throw 'No known-good snapshot found! Click "Snapshot Known-Good" first.'
         }
-        $meta = Get-Content -LiteralPath $goldMetaPath -Raw | ConvertFrom-Json
-        $liveDll = Join-Path $gameRoot 'cyberpunkvrport\cyberpunkvrport.dll'
-        $wasKnownGood = (Test-Path -LiteralPath $liveDll) -and ((Get-FileHash -LiteralPath $liveDll -Algorithm SHA256).Hash.ToLower() -eq $meta.PluginSha)
 
-        $releaseOut = Join-Path $repoRoot "$buildDir\bin\red4ext\plugins\cyberpunkvrport\Release"
+        $prevBranch = $null
+        if (Test-Path -LiteralPath $deployedMeta -PathType Leaf) {
+            try { $prevBranch = (Get-Content -LiteralPath $deployedMeta -Raw | ConvertFrom-Json).Branch } catch { }
+        }
+        if ($isolate -and $prevBranch -and $prevBranch -ne $branch) {
+            $prevSafe   = ($prevBranch.Trim() -replace '[^a-zA-Z0-9._-]', '__')
+            $prevProf   = Join-Path $backupRoot "test-settings\branches\$prevSafe"
+            $prevCfgDir = Join-Path $prevProf 'config'
+            New-Item -ItemType Directory -Path $prevCfgDir -Force | Out-Null
+            $cfgSrcDir  = Join-Path $gameRoot 'cyberpunkvrport\config'
+            if (Test-Path -LiteralPath $cfgSrcDir) {
+                Get-ChildItem -LiteralPath $cfgSrcDir -File | Where-Object { $_.Name -notlike 'UserSettings*.json' -and $_.Name -ne 'archive.yaml' } | ForEach-Object {
+                    Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $prevCfgDir $_.Name) -Force
+                }
+            }
+            if (Test-Path -LiteralPath $gameUserJson -PathType Leaf) {
+                Copy-Item -LiteralPath $gameUserJson -Destination (Join-Path $prevProf 'UserSettings.json') -Force
+            }
+            $q.Enqueue("[i] Saved outgoing branch '$prevBranch' settings.")
+        }
+
         foreach ($p in @(
-            @{ Src = Join-Path $releaseOut 'cyberpunkvrport.dll';  Dst = Join-Path $gameRoot 'cyberpunkvrport\cyberpunkvrport.dll' },
-            @{ Src = Join-Path $releaseOut 'XINPUT9_1_0.dll';      Dst = Join-Path $gameRoot 'bin\x64\XINPUT9_1_0.dll' },
-            @{ Src = Join-Path $releaseOut 'nvngx.dll_dlssnr.dll'; Dst = Join-Path $gameRoot 'cyberpunkvrport\nvngx.dll_dlssnr.dll' }
+            @{ Src = Join-Path $cacheDir 'cyberpunkvrport.dll';  Dst = Join-Path $gameRoot 'cyberpunkvrport\cyberpunkvrport.dll' },
+            @{ Src = Join-Path $cacheDir 'XINPUT9_1_0.dll';      Dst = Join-Path $gameRoot 'bin\x64\XINPUT9_1_0.dll' },
+            @{ Src = Join-Path $cacheDir 'nvngx.dll_dlssnr.dll'; Dst = Join-Path $gameRoot 'cyberpunkvrport\nvngx.dll_dlssnr.dll' }
         )) {
             if (Test-Path -LiteralPath $p.Src -PathType Leaf) {
                 Copy-Item -LiteralPath $p.Src -Destination $p.Dst -Force
@@ -639,34 +937,45 @@ $Controls['BtnBuildDeploy'].Add_Click({
             }
         }
 
+        @{
+            Branch     = $branch
+            Commit     = $commit
+            PluginSha  = $dllSha
+            DeployedAt = (Get-Date).ToString('o')
+        } | ConvertTo-Json | Set-Content -LiteralPath $deployedMeta -Encoding UTF8
+
         if ($isolate) {
-            $cfgSrcDir  = Join-Path $gameRoot 'cyberpunkvrport\config'
-            $testCfgDir = Join-Path $testProfDir 'config'
-            $testJson   = Join-Path $testProfDir 'UserSettings.json'
-            if (!(Test-Path -LiteralPath $testProfDir)) {
-                New-Item -ItemType Directory -Path $testCfgDir -Force | Out-Null
-                if (Test-Path -LiteralPath $cfgSrcDir) {
-                    Get-ChildItem -LiteralPath $cfgSrcDir -File | Where-Object { $_.Name -notlike 'UserSettings*.json' -and $_.Name -ne 'archive.yaml' } | ForEach-Object {
-                        Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $testCfgDir $_.Name) -Force
+            $cfgSrcDir = Join-Path $gameRoot 'cyberpunkvrport\config'
+            $brProfDir = Join-Path $backupRoot "test-settings\branches\$safeBr"
+            $brCfgDir  = Join-Path $brProfDir 'config'
+            $brJson    = Join-Path $brProfDir 'UserSettings.json'
+            if (!(Test-Path -LiteralPath $brProfDir)) {
+                New-Item -ItemType Directory -Path $brCfgDir -Force | Out-Null
+                $goldCfgDir = Join-Path $goldenDir 'cyberpunkvrport\config'
+                if (Test-Path -LiteralPath $goldCfgDir) {
+                    Get-ChildItem -LiteralPath $goldCfgDir -File | Where-Object { $_.Name -notlike 'UserSettings*.json' -and $_.Name -ne 'archive.yaml' } | ForEach-Object {
+                        Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $brCfgDir $_.Name) -Force
                     }
                 }
-                if (Test-Path -LiteralPath $gameUserJson -PathType Leaf) {
-                    Copy-Item -LiteralPath $gameUserJson -Destination $testJson -Force
+                $goldJson = Join-Path $goldenDir 'game-settings\UserSettings.json'
+                if (Test-Path -LiteralPath $goldJson -PathType Leaf) {
+                    Copy-Item -LiteralPath $goldJson -Destination $brJson -Force
                 }
-                $q.Enqueue("[i] Seeded separate Test Settings Profile at $testProfDir.")
-            } elseif ($wasKnownGood) {
-                if (Test-Path -LiteralPath $testCfgDir) {
-                    Get-ChildItem -LiteralPath $testCfgDir -File | ForEach-Object {
+                $q.Enqueue("[i] Seeded isolated settings profile for '$branch' from Known-Good.")
+            }
+            if ($prevBranch -ne $branch) {
+                if (Test-Path -LiteralPath $brCfgDir) {
+                    Get-ChildItem -LiteralPath $brCfgDir -File | ForEach-Object {
                         Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $cfgSrcDir $_.Name) -Force
                     }
                 }
-                if (Test-Path -LiteralPath $testJson -PathType Leaf) {
-                    Copy-Item -LiteralPath $testJson -Destination $gameUserJson -Force
+                if (Test-Path -LiteralPath $brJson -PathType Leaf) {
+                    Copy-Item -LiteralPath $brJson -Destination $gameUserJson -Force
                 }
-                $q.Enqueue("[i] Loaded separate Test Settings Profile from $testProfDir.")
+                $q.Enqueue("[i] Loaded isolated settings profile for '$branch'.")
             }
         }
-        $q.Enqueue('[OK] Build + Deploy complete!')
+        $q.Enqueue("[OK] Build + Deploy complete for '$branch' @ $commit!")
     }
 })
 
@@ -676,6 +985,7 @@ $Controls['BtnSnapshot'].Add_Click({
         $gameRoot     = $cfg['GameRoot']
         $backupRoot   = $cfg['BackupRoot']
         $goldenDir    = Join-Path $backupRoot 'known-good'
+        $deployedMeta = Join-Path $backupRoot 'deployed.json'
         $gameUserJson = Join-Path $env:LOCALAPPDATA 'CD Projekt Red\Cyberpunk 2077\UserSettings.json'
         $tracked = @(
             'bin\x64\XINPUT9_1_0.dll',
@@ -726,6 +1036,7 @@ $Controls['BtnSnapshot'].Add_Click({
             LoaderSha = (Get-FileHash -LiteralPath (Join-Path $gameRoot 'bin\x64\XINPUT9_1_0.dll') -Algorithm SHA256).Hash.ToLower()
         }
         $meta | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $goldenDir 'snapshot.json') -Encoding UTF8
+        if (Test-Path -LiteralPath $deployedMeta -PathType Leaf) { Remove-Item -LiteralPath $deployedMeta -Force }
         $q.Enqueue("[OK] Known-good snapshot saved to $goldenDir")
     }
 })
@@ -753,7 +1064,6 @@ $Controls['BtnLaunchTest'].Add_Click({
             return $false
         }
 
-        # 1. Optional: PlayStation VR2 App (Steam AppID 2580190)
         if ($launchPsvr2) {
             if (Get-Process -Name 'PlayStationVR2App' -ErrorAction SilentlyContinue) {
                 $q.Enqueue('[1] PlayStation VR2 App is already running.')
@@ -769,7 +1079,6 @@ $Controls['BtnLaunchTest'].Add_Click({
             }
         }
 
-        # 2. Optional: SteamVR Runtime (Steam AppID 250820)
         if ($launchSteamVr) {
             if (Get-Process -Name 'vrserver' -ErrorAction SilentlyContinue) {
                 $q.Enqueue('[2] SteamVR runtime (vrserver) is already running.')
@@ -785,7 +1094,6 @@ $Controls['BtnLaunchTest'].Add_Click({
             }
         }
 
-        # 3. Cyberpunk 2077 (skip REDlauncher)
         $q.Enqueue('[3] Launching Cyberpunk 2077 (--launcher-skip)...')
         Start-Process -FilePath $gameExe -ArgumentList '--launcher-skip' -WorkingDirectory (Split-Path -Parent $gameExe)
         if (Wait-ForProcess 'Cyberpunk2077' 15) {
@@ -803,7 +1111,7 @@ $Controls['BtnRevert'].Add_Click({
         $backupRoot   = $cfg['BackupRoot']
         $isolate      = [bool]$cfg['KeepSettings']
         $goldenDir    = Join-Path $backupRoot 'known-good'
-        $testProfDir  = Join-Path $backupRoot 'test-settings'
+        $deployedMeta = Join-Path $backupRoot 'deployed.json'
         $logsDir      = Join-Path $backupRoot 'test-logs'
         $gameUserJson = Join-Path $env:LOCALAPPDATA 'CD Projekt Red\Cyberpunk 2077\UserSettings.json'
         $tracked = @(
@@ -817,27 +1125,34 @@ $Controls['BtnRevert'].Add_Click({
         if (Get-Process Cyberpunk2077 -ErrorAction SilentlyContinue) { throw 'Close Cyberpunk2077.exe first!' }
         if (!(Test-Path -LiteralPath (Join-Path $goldenDir 'snapshot.json'))) { throw 'No known-good snapshot found!' }
 
+        $deployedBranch = $null
+        if (Test-Path -LiteralPath $deployedMeta -PathType Leaf) {
+            try { $deployedBranch = (Get-Content -LiteralPath $deployedMeta -Raw | ConvertFrom-Json).Branch } catch { }
+        }
+        $safeBr = if ([string]::IsNullOrWhiteSpace($deployedBranch)) { 'unknown' } else { ($deployedBranch.Trim() -replace '[^a-zA-Z0-9._-]', '__') }
+
         $logSrc = Join-Path $gameRoot 'cyberpunkvrport\log\cyberpunkvrport.log'
         if (Test-Path -LiteralPath $logSrc -PathType Leaf) {
             New-Item -ItemType Directory -Path $logsDir -Force | Out-Null
-            $logDst = Join-Path $logsDir ('cyberpunkvrport-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')
+            $logDst = Join-Path $logsDir ("$safeBr-" + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')
             Copy-Item -LiteralPath $logSrc -Destination $logDst -Force
             $q.Enqueue("[i] Archived test log to $logDst")
         }
 
-        if ($isolate) {
-            $cfgSrcDir  = Join-Path $gameRoot 'cyberpunkvrport\config'
-            $testCfgDir = Join-Path $testProfDir 'config'
-            New-Item -ItemType Directory -Path $testCfgDir -Force | Out-Null
+        if ($isolate -and $deployedBranch) {
+            $cfgSrcDir = Join-Path $gameRoot 'cyberpunkvrport\config'
+            $brProfDir = Join-Path $backupRoot "test-settings\branches\$safeBr"
+            $brCfgDir  = Join-Path $brProfDir 'config'
+            New-Item -ItemType Directory -Path $brCfgDir -Force | Out-Null
             if (Test-Path -LiteralPath $cfgSrcDir) {
                 Get-ChildItem -LiteralPath $cfgSrcDir -File | Where-Object { $_.Name -notlike 'UserSettings*.json' -and $_.Name -ne 'archive.yaml' } | ForEach-Object {
-                    Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $testCfgDir $_.Name) -Force
+                    Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $brCfgDir $_.Name) -Force
                 }
             }
             if (Test-Path -LiteralPath $gameUserJson -PathType Leaf) {
-                Copy-Item -LiteralPath $gameUserJson -Destination (Join-Path $testProfDir 'UserSettings.json') -Force
+                Copy-Item -LiteralPath $gameUserJson -Destination (Join-Path $brProfDir 'UserSettings.json') -Force
             }
-            $q.Enqueue("[i] Saved current Test Settings Profile to $testProfDir (kept separate from Known-Good).")
+            $q.Enqueue("[i] Saved '$deployedBranch' settings to $brProfDir (kept separate from Known-Good).")
         }
 
         $q.Enqueue('[+] Restoring cyberpunkvrport\ and Known-Good settings from golden snapshot...')
@@ -859,6 +1174,7 @@ $Controls['BtnRevert'].Add_Click({
             Copy-Item -LiteralPath $goldJson -Destination $gameUserJson -Force
             $q.Enqueue('    restored Known-Good UserSettings.json')
         }
+        if (Test-Path -LiteralPath $deployedMeta -PathType Leaf) { Remove-Item -LiteralPath $deployedMeta -Force }
 
         $q.Enqueue('[OK] Reverted cleanly to Known-Good build and Known-Good settings!')
     }
@@ -879,8 +1195,8 @@ $Controls['BtnTests'].Add_Click({
     Start-BgTask 'Rust Unit Tests' {
         param($cfg, $q, $st)
         $rustDir = Join-Path $cfg['RepoRoot'] 'rust'
-        $code = [CpvrProcessRunner]::Run('cargo', 'test --workspace --exclude xtask', $rustDir, $q, $st)
-        if ($code -ne 0) { throw "Tests failed ($code)" }
+        $code = [CpvrProcessRunner]::Run('cargo', 'test --workspace --exclude xtask --no-fail-fast', $rustDir, $q, $st)
+        if ($code -ne 0) { throw "Tests finished with failures ($code)" }
         $q.Enqueue('[OK] All unit tests passed!')
     }
 })
@@ -902,5 +1218,5 @@ $Controls['BtnOpenBackups'].Add_Click({
 $Window.Add_Closing({ Sync-ConfigFromUI })
 
 Update-Status
-Append-Log "CPVR Dev Console ready. Tip: Click 'Snapshot Known-Good' once before your first Deploy."
+Append-Log "CPVR Dev Console ready. Pick a branch to switch mods, Build + Deploy, Launch VR Test, and One-Click Revert."
 [void]$Window.ShowDialog()
