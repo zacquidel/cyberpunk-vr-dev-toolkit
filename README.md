@@ -1,8 +1,11 @@
 # Cyberpunk 2077 VR — Community Dev Toolkit
 
+[![Latest Release](https://img.shields.io/github/v/release/zacquidel/cyberpunk-vr-dev-toolkit)](https://github.com/zacquidel/cyberpunk-vr-dev-toolkit/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 A zero-dependency Windows dev & testing companion toolkit for modding [**dariulone/cyberpunk-vr-port**](https://github.com/dariulone/cyberpunk-vr-port) (`v0.3.1.5+` Rust layout).
 
-Get from zero to building, deploying, launching VR, and **one-click reverting** back to your known-good install—with **isolated Test vs. Known-Good user settings**—in minutes.
+Get from zero to building, switching between multiple mod branches, deploying, launching VR, and **one-click reverting** back to your known-good install—with **per-branch isolated Test vs. Known-Good user settings**—in minutes.
 
 ---
 
@@ -17,6 +20,7 @@ Get from zero to building, deploying, launching VR, and **one-click reverting** 
   - **One-Click Snapshot & Revert:** Mirrors your working `cyberpunkvrport\` install, loose DLLs (`XINPUT9_1_0.dll`, `openvr_api.dll`, `nvngx_dlssnr.dll`), and `%LOCALAPPDATA%\CD Projekt Red\Cyberpunk 2077\UserSettings.json` with SHA256 verification, saves the outgoing branch's settings, and archives each test run's log as `test-logs\<branch>-<timestamp>.log` before reverting.
   - **One-Click VR Launch:** Optionally starts **PlayStation VR2 App** (auto-detected if installed) -> **SteamVR** -> **Cyberpunk 2077 (`--launcher-skip`)**. Works with PSVR2, Quest/Virtual Desktop, Pico, and Index.
 - **`PASSOFF.md`** — Full contributor guide covering fork/PR hygiene, codebase architecture (`rust/crates/*`), build gotchas, benchmarking discipline, and active v0.3.1.5 upstream issues/PRs.
+- **`CHANGELOG.md`** — Release history and upgrade notes.
 
 ---
 
@@ -46,16 +50,18 @@ cd cyberpunk-vr-port
 git remote add upstream https://github.com/dariulone/cyberpunk-vr-port.git
 ```
 
-### 3. Launch CPVR Dev Console
-1. Download or clone this toolkit into a folder **outside** the game and mod repo (e.g., `C:\CP2077_VR_Tools\`):
-   ```powershell
-   git clone https://github.com/zacquidel/cyberpunk-vr-dev-toolkit.git C:\CP2077_VR_Tools
-   ```
+### 3. Install & Launch CPVR Dev Console
+1. Put this toolkit in a folder **outside** the game and mod repo (e.g., `C:\CP2077_VR_Tools\`):
+   - **Easiest (Release ZIP):** Download **Source code (zip)** from the [**Releases page**](https://github.com/zacquidel/cyberpunk-vr-dev-toolkit/releases/latest) and extract its contents to `C:\CP2077_VR_Tools\`.
+   - **Or via Git (easy updates with `git pull`):**
+     ```powershell
+     git clone https://github.com/zacquidel/cyberpunk-vr-dev-toolkit.git C:\CP2077_VR_Tools
+     ```
 2. Double-click **`CPVR_DevTool.vbs`** *(or right-click → Send to → Desktop for a shortcut)*.
-3. Confirm your **Game Root**, **Repo Root**, and **Backup Root** paths.
+3. Confirm your **Game Root**, **Repo Root**, and **Backup Root** paths (auto-saved to `cpvr_dev_settings.json`).
 4. While your working release install of the VR mod is active, click **`Snapshot Known-Good`** once.
-5. Click **`Build + Deploy`**, then **`Launch VR Test`**.
-6. Close the game and click **`ONE-CLICK REVERT TO KNOWN-GOOD`** anytime to roll back cleanly.
+5. Pick your mod branch in the dropdown (or click **`+ New`** to create one off `main`), then click **`Build + Deploy`** → **`Launch VR Test`**.
+6. Close the game and click **`ONE-CLICK REVERT TO KNOWN-GOOD`** anytime to roll back cleanly—or switch to another branch and click **`Deploy Active Branch`** to swap cached builds in ~1 second.
 
 ---
 
