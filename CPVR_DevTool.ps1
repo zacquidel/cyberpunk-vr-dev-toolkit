@@ -233,9 +233,10 @@ function Get-SafeBranchName([string]$Branch) {
                         <Button x:Name="BtnBuild" Content="Build" Margin="0,0,4,0" Background="#1F6FEB" BorderBrush="#388BFD"/>
                         <Button x:Name="BtnBuildDeploy" Content="Build + Deploy" Margin="4,0,0,0" Background="#238636" BorderBrush="#2EA043"/>
                     </UniformGrid>
-                    <UniformGrid Columns="2">
-                        <Button x:Name="BtnFetch" Content="Fetch Upstream" Margin="0,0,4,0"/>
-                        <Button x:Name="BtnTests" Content="Rust Unit Tests" Margin="4,0,0,0"/>
+                    <UniformGrid Columns="3">
+                        <Button x:Name="BtnFetch" Content="Fetch All" Margin="0,0,3,0"/>
+                        <Button x:Name="BtnPull" Content="Pull Branch" Margin="3,0,3,0"/>
+                        <Button x:Name="BtnTests" Content="Rust Unit Tests" Margin="3,0,0,0"/>
                     </UniformGrid>
                 </StackPanel>
             </Border>
@@ -307,7 +308,7 @@ foreach ($name in @(
     'TxtGitInfo','BadgeInstall','TxtInstallState','BadgeGame','TxtGameState','BtnRefresh',
     'TxtGameRoot','BtnBrowseGame','TxtRepoRoot','BtnBrowseRepo','TxtBackupRoot','BtnBrowseBackup',
     'CmbBranch','BtnSwitchBranch','BtnNewBranch','TxtBranchCache',
-    'CmbBuildMode','BtnBuild','BtnBuildDeploy','BtnFetch','BtnTests',
+    'CmbBuildMode','BtnBuild','BtnBuildDeploy','BtnFetch','BtnPull','BtnTests',
     'BtnSnapshot','BtnDeploy','BtnLaunchTest','ChkLaunchPsvr2','ChkLaunchSteamVr','BtnRevert','ChkKeepSettings',
     'BtnCancel','BtnClearLog','TxtLog','TxtFooter','BtnOpenLog','BtnOpenGame','BtnOpenBackups'
 )) {
@@ -469,7 +470,7 @@ function Update-Status {
 
     # Enable/disable buttons
     $busy = $State.Busy
-    foreach ($b in @('BtnSwitchBranch','BtnNewBranch','BtnBuild','BtnBuildDeploy','BtnFetch','BtnTests','BtnSnapshot','BtnDeploy','BtnLaunchTest','BtnRevert')) {
+    foreach ($b in @('BtnSwitchBranch','BtnNewBranch','BtnBuild','BtnBuildDeploy','BtnFetch','BtnPull','BtnTests','BtnSnapshot','BtnDeploy','BtnLaunchTest','BtnRevert')) {
         $Controls[$b].IsEnabled = !$busy
     }
     if ($running -and !$busy) {
@@ -1181,13 +1182,45 @@ $Controls['BtnRevert'].Add_Click({
 })
 
 $Controls['BtnFetch'].Add_Click({
-    Start-BgTask 'Fetch Upstream' {
+    Start-BgTask 'Fetch All' {
         param($cfg, $q, $st)
         $repo = $cfg['RepoRoot']
         $code = [CpvrProcessRunner]::Run('git', 'fetch --all --prune', $repo, $q, $st)
         if ($code -ne 0) { throw "git fetch failed ($code)" }
         [CpvrProcessRunner]::Run('git', 'status -sb', $repo, $q, $st) | Out-Null
         $q.Enqueue('[OK] Fetch complete.')
+    }
+})
+
+$Controls['BtnPull'].Add_Click({
+    Start-BgTask 'Pull Branch' {
+        param($cfg, $q, $st)
+        $repo = $cfg['RepoRoot']
+        $dirty = (& git -C $repo status --porcelain 2>$null)
+        if ($dirty) {
+            throw 'Working tree has uncommitted changes. Commit or stash before pulling.'
+        }
+        $branch = (& git -C $repo rev-parse --abbrev-ref HEAD 2>$null)
+        if ([string]::IsNullOrWhiteSpace($branch) -or $branch -eq 'HEAD') {
+            throw 'Not on a named branch (detached HEAD).'
+        }
+        $branch = $branch.Trim()
+        $code = [CpvrProcessRunner]::Run('git', 'fetch --all --prune', $repo, $q, $st)
+        if ($code -ne 0) { throw "git fetch failed ($code)" }
+        $upstream = (& git -C $repo rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>$null)
+        if ([string]::IsNullOrWhiteSpace($upstream)) {
+            $remoteRef = (& git -C $repo rev-parse --verify "origin/$branch" 2>$null)
+            if ($remoteRef) {
+                $q.Enqueue("[i] Setting upstream to origin/$branch...")
+                [CpvrProcessRunner]::Run('git', "branch --set-upstream-to=origin/$branch $branch", $repo, $q, $st) | Out-Null
+            } else {
+                throw "Branch '$branch' has no upstream tracking branch and origin/$branch was not found."
+            }
+        }
+        $code = [CpvrProcessRunner]::Run('git', 'pull --ff-only', $repo, $q, $st)
+        if ($code -ne 0) { throw "git pull --ff-only failed ($code) -- branch may have diverged." }
+        $commit = (& git -C $repo rev-parse --short HEAD 2>$null)
+        $q.Enqueue("[OK] Pulled '$branch' -> $commit.")
     }
 })
 
